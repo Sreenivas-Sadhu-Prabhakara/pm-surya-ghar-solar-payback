@@ -141,7 +141,7 @@
     }
 
     if (r.status !== "no-system" && r.subsidySource === "scheme" && !r.centralAssistanceCounted && out["payback-sub"]) {
-      out["payback-sub"].textContent += " Without the central subsidy: you hold no active application.";
+      out["payback-sub"].textContent += " · Central subsidy not counted: you have no active application.";
     }
 
     /* year 1 */
@@ -193,7 +193,7 @@
     showNode(out["special-note"], !!sp);
     if (sp) {
       set(out["special-note"], "A higher rate is reported for special-category States and UTs (up to " + money(sp.reportedCapRs) +
-        " at 3 kW; " + money(sp.reportedRs) + " for this size), by one trade summary only, not confirmed. These figures use the general rate. " +
+        " at 3 kW; " + money(sp.reportedRs) + " for this size), by one trade summary only, not confirmed. Any central subsidy counted here uses the general rate. " +
         "Enter the figure shown on pmsuryaghar.gov.in under “Enter my own”.");
     }
 
