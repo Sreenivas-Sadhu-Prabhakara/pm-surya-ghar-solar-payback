@@ -21,8 +21,9 @@
     appliesTo:
       "Grid-connected rooftop solar on an individual residential consumer's own electricity connection.",
     status: "INDICATIVE — not guaranteed, not a sanction, not a quotation.",
-    checkedOn: "2026-11",
-    /* Central financial assistance, residential consumers, slab-wise. */
+    checkedOn: "2026-12-22",
+    /* General-category States/UTs. Source: JBVNL, "CFA structure for PM Suryaghar"
+       https://jbvnl.co.in/SOLAR/CFA_structure%20for%20PM%20Suryaghar.pdf (checked 22 Dec 2026). */
     bands: [
       { label: "First 2 kW", uptoKw: 2, ratePerKwRs: 30000 },
       { label: "Third kW (2–3 kW)", uptoKw: 3, ratePerKwRs: 18000 }
@@ -30,11 +31,40 @@
     /* Cumulative ceiling: capacity above capKw earns nothing further. */
     capRs: 78000,
     capKw: 3,
+    /* Intake for NEW direct (non-ULA) applications on the national portal. While
+       this block is present, a household with no active application does not get
+       the central assistance in its headline figures. Delete the block once
+       intake is confirmed open again on pmsuryaghar.gov.in. */
+    intake: {
+      pausedFrom: "2026-12-18",
+      reportedReopening: "2027-01-04",
+      checkedOn: "2026-12-29",
+      sources: [
+        "https://solarquarter.com/2026/12/18/mnre-pauses-new-pm-surya-ghar-applications-as-1-crore-household-target-reached/ (18 Dec 2026)",
+        "https://www.newkerala.com/news/a/govt-pauses-new-applications-under-pm-surya-ghar-184.htm (18 Dec 2026)",
+        "https://mercomindia.com/pm-surya-ghar-revises-timelines-portal-to-reopen-on-january-4-2027 (22 Dec 2026, reopening date)"
+      ],
+      verified: "Trade press only; the MNRE notice itself was not opened."
+    },
+    /* Special-category States/UTs. Reported by one trade summary of MNRE guidelines
+       and NOT confirmed from an official text, so it is never computed with: the
+       engine counts the general rate and shows this figure only as a pointer. */
+    specialCategory: {
+      regions: "North-Eastern States, Uttarakhand, Himachal Pradesh, Jammu & Kashmir, Ladakh, Andaman & Nicobar Islands, Lakshadweep",
+      reportedBands: [
+        { label: "First 2 kW", uptoKw: 2, ratePerKwRs: 33000 },
+        { label: "Third kW (2–3 kW)", uptoKw: 3, ratePerKwRs: 19800 }
+      ],
+      reportedCapRs: 85800,
+      capKw: 3,
+      source: "https://solarquarter.com/2026/09/01/pm-surya-ghar-scheme-mnre-details-rooftop-solar-subsidy-guidelines-for-residential-consumers/ (1 Sep 2026)",
+      verified: false
+    },
     /* Figures deliberately NOT shipped as constants, because they could not be
        sourced confidently enough to put a number on a homeowner's screen. */
     notModelled: [
       "State / DISCOM top-up subsidies — state-specific and revised often; enter yours in the state top-up field.",
-      "Any additional assistance for special-category states or UTs — rate not confirmed here.",
+      "Special-category States/UTs — a higher rate is reported (up to Rs 85,800 at 3 kW) but not confirmed; enter the portal figure.",
       "Group Housing Society / RWA common-facility assistance — a separate stream with its own per-kW rate and ceiling.",
       "Net-metering, banking and feed-in rules — set by your DISCOM, not by the central scheme."
     ]
@@ -129,6 +159,28 @@
     };
   }
 
+  /* Plain-language intake status for a given day (YYYY-MM-DD), or null when the
+     scheme carries no intake notice. Wording only: the subsidy logic in compute()
+     is the same on both sides of the reported reopening, because a household with
+     no active application is never sure of a slot. */
+  function intakeNotice(todayIso, scheme) {
+    var s = scheme || SUBSIDY_SCHEME;
+    var k = s.intake;
+    if (!k) return null;
+    var reopened = String(todayIso || "") >= k.reportedReopening;
+    return {
+      phase: reopened ? "reported-reopened" : "paused",
+      text: reopened
+        ? "New direct applications on the national portal were paused from " + k.pausedFrom +
+          " and were reported to reopen on " + k.reportedReopening +
+          ". Slots are limited and the reopening was reported by trade press, not confirmed here. Check pmsuryaghar.gov.in."
+        : "New direct (non-ULA) applications on the national portal are paused from " + k.pausedFrom +
+          " because the one-crore target was reached. Trade press reports reopening on " + k.reportedReopening +
+          "; that date is not confirmed here. Check pmsuryaghar.gov.in.",
+      checkedOn: k.checkedOn
+    };
+  }
+
   /* ------------------------------------------------------------------ *
    * 4. Sizing: how many kW would cover a year's consumption?
    *    Zero consumption or zero yield means no system, not a divide-by-zero.
@@ -216,12 +268,16 @@
     var stateTopUpRs = nonNeg(fin(num(input.stateTopUpRs)));
     var subsidySource = "scheme";
     var subsidyRs;
+    /* Central assistance counts only for a household that already holds an active
+       application while new intake is paused or limited. */
+    var centralCounted = input.subsidyMode === "custom" || !scheme.intake || input.activeApplication === "yes";
     if (input.subsidyMode === "custom") {
       subsidySource = "custom";
       subsidyRs = nonNeg(fin(num(input.customSubsidyRs)));
     } else {
-      subsidyRs = slab.amountRs + stateTopUpRs;
+      subsidyRs = (centralCounted ? slab.amountRs : 0) + stateTopUpRs;
     }
+    var special = input.stateCategory === "special" && scheme.specialCategory ? scheme.specialCategory : null;
     /* A subsidy can never exceed what the system costs. */
     var subsidyCappedByCost = subsidyRs > grossCostRs;
     if (subsidyCappedByCost) subsidyRs = grossCostRs;
@@ -291,8 +347,32 @@
 
     var lifetimeSavingRs = rows.length ? rows[rows.length - 1].cumulativeSavingRs : 0;
 
+    /* The with-assistance figures, shown only as "if you get a slot". */
+    var ifSlot = null;
+    if (!centralCounted && sizeKw > 0) {
+      var w = compute(Object.assign({}, input, { activeApplication: "yes" }));
+      ifSlot = {
+        subsidyRs: w.subsidyRs,
+        netCostRs: w.netCostRs,
+        status: w.status,
+        paybackYears: w.paybackYears,
+        simplePaybackYears: w.simplePaybackYears
+      };
+    }
+
     return {
       status: status,
+      centralAssistanceCounted: centralCounted,
+      ifSlotGranted: ifSlot,
+      specialCategory: special
+        ? {
+            regions: special.regions,
+            reportedRs: subsidyForKw(sizeKw, { bands: special.reportedBands, capRs: special.reportedCapRs, capKw: special.capKw }).amountRs,
+            reportedCapRs: special.reportedCapRs,
+            source: special.source,
+            verified: special.verified
+          }
+        : null,
       inputsUsed: {
         consumptionBasis: input.consumptionBasis === "units" ? "units" : "bill",
         tariffRsPerKwh: tariff,
@@ -322,7 +402,7 @@
       subsidyRs: subsidyRs,
       subsidySource: subsidySource,
       subsidyBands: slab.bands,
-      subsidySlabRs: slab.amountRs,
+      subsidySlabRs: centralCounted ? slab.amountRs : 0,
       stateTopUpRs: subsidySource === "custom" ? 0 : stateTopUpRs,
       subsidyCapped: slab.capped,
       subsidyUnsubsidisedKw: slab.unsubsidisedKw, /* capacity above the scheme's subsidised band */
@@ -348,6 +428,7 @@
     DEFAULTS: DEFAULTS,
     YIELD_PRESETS: YIELD_PRESETS,
     subsidyForKw: subsidyForKw,
+    intakeNotice: intakeNotice,
     recommendSizeKw: recommendSizeKw,
     annualConsumptionKwh: annualConsumptionKwh,
     yearSplit: yearSplit,

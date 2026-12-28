@@ -41,7 +41,8 @@ const BASE = {
   annualDegradationPercent: 0.5,
   tariffEscalationPercent: 3,
   annualOandMRs: 1500,
-  horizonYears: 25
+  horizonYears: 25,
+  activeApplication: "yes" /* the slab tests below are for a household that already holds an application */
 };
 
 const withBase = (over) => Object.assign({}, BASE, over);
@@ -400,4 +401,62 @@ test("a user-entered subsidy replaces the slab figure, a state top-up adds to it
   assert.equal(topUp.subsidySlabRs, 78000);
   assert.equal(topUp.subsidyRs, 98000);
   assert.equal(topUp.netCostRs, 82000);
+});
+
+/* ---------- 8. new-application pause (18 Dec 2026) and special-category States ---------- */
+
+test("with no active application the central assistance is left out of the headline and shown as if-you-get-a-slot", () => {
+  for (const app of [undefined, "no", "garbage"]) {
+    const r = E.compute(withBase({ activeApplication: app, sizeMode: "manual", systemSizeKw: 3, stateTopUpRs: 10000 }));
+    assert.equal(r.centralAssistanceCounted, false, String(app));
+    assert.equal(r.subsidySlabRs, 0);
+    assert.equal(r.subsidyRs, 10000, "the user's own state top-up still counts");
+    assert.equal(r.netCostRs, 170000);
+    assert.ok(r.ifSlotGranted, "the with-assistance figure is still shown");
+    assert.equal(r.ifSlotGranted.subsidyRs, 88000);
+    assert.equal(r.ifSlotGranted.netCostRs, 92000);
+    assert.ok(r.ifSlotGranted.paybackYears < r.paybackYears, "assistance shortens payback");
+    assertAllFinite(r);
+  }
+  const yes = E.compute(withBase({ sizeMode: "manual", systemSizeKw: 3 }));
+  assert.equal(yes.centralAssistanceCounted, true);
+  assert.equal(yes.subsidyRs, 78000);
+  assert.equal(yes.ifSlotGranted, null);
+});
+
+test("an entered sanctioned subsidy is used as entered, whatever the intake status", () => {
+  const r = E.compute(withBase({ activeApplication: "no", subsidyMode: "custom", customSubsidyRs: 85800, sizeMode: "manual", systemSizeKw: 3 }));
+  assert.equal(r.subsidyRs, 85800);
+  assert.equal(r.ifSlotGranted, null);
+});
+
+test("a scheme without an intake notice counts the slab as before", () => {
+  const open = Object.assign({}, E.SUBSIDY_SCHEME, { intake: undefined });
+  const r = E.compute(withBase({ scheme: open, activeApplication: "no", sizeMode: "manual", systemSizeKw: 3 }));
+  assert.equal(r.subsidyRs, 78000);
+  assert.equal(E.intakeNotice("2026-12-29", open), null);
+});
+
+test("special-category States get the reported figure as a pointer only, never in the arithmetic", () => {
+  const cases = [{ kw: 1, rep: 33000 }, { kw: 2, rep: 66000 }, { kw: 3, rep: 85800 }, { kw: 5, rep: 85800 }];
+  for (const c of cases) {
+    const r = E.compute(withBase({ stateCategory: "special", sizeMode: "manual", systemSizeKw: c.kw }));
+    assert.equal(r.specialCategory.reportedRs, c.rep, c.kw + " kW");
+    assert.equal(r.specialCategory.verified, false);
+    assert.equal(r.subsidySlabRs, E.subsidyForKw(c.kw).amountRs, "general rate still used");
+  }
+  assert.equal(E.compute(withBase({ stateCategory: "general" })).specialCategory, null);
+});
+
+test("intake notice: last day before the reported reopening says paused, the day itself says reported reopened", () => {
+  const k = E.SUBSIDY_SCHEME.intake;
+  assert.equal(k.pausedFrom, "2026-12-18");
+  assert.equal(k.reportedReopening, "2027-01-04");
+  assert.equal(E.intakeNotice("2026-12-18").phase, "paused");
+  assert.equal(E.intakeNotice("2027-01-03").phase, "paused");
+  assert.match(E.intakeNotice("2027-01-03").text, /paused/);
+  assert.equal(E.intakeNotice("2027-01-04").phase, "reported-reopened");
+  assert.match(E.intakeNotice("2027-01-04").text, /not confirmed/);
+  /* the subsidy logic does not depend on the date: no application means no sure slot */
+  assert.equal(E.compute(withBase({ activeApplication: "no" })).centralAssistanceCounted, false);
 });

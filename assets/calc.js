@@ -54,7 +54,7 @@
   [
     "payback-main", "payback-sub", "r-size", "r-size-label", "r-gen", "r-self", "r-export",
     "r-billsave", "r-exportcredit", "r-om", "r-annual", "r-gross", "r-subsidy",
-    "r-subsidy-label", "r-topup", "r-net", "cf-body", "cf-title", "cf-total-label",
+    "r-subsidy-label", "r-topup", "r-net", "r-ifslot", "intake-note", "special-note", "cf-body", "cf-title", "cf-total-label",
     "cf-total-units", "cf-total-saving", "cf-total-net"
   ].forEach(function (id) {
     out[id] = document.getElementById(id);
@@ -65,11 +65,18 @@
     units: document.getElementById("f-units"),
     size: document.getElementById("f-size"),
     topup: document.getElementById("f-topup"),
+    schemeQ: document.getElementById("f-scheme-q"),
     custom: document.getElementById("f-custom")
   };
 
   /* Modes held outside the form, flipped by the segmented buttons. */
-  var mode = { basis: "bill", sizeMode: "auto", subsidy: "scheme" };
+  var mode = { basis: "bill", sizeMode: "auto", subsidy: "scheme", app: "no", cat: "general" };
+
+  /* Today in local time, read at each render so a page left open overnight moves on. */
+  function todayIso() {
+    var d = new Date();
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  }
 
   /* Empty input -> 0, junk -> 0, never NaN. */
   function n(id) {
@@ -87,6 +94,19 @@
     if (!cell) return;
     if (value < 0) cell.classList.add("neg");
     else cell.classList.remove("neg");
+  }
+
+  function showNode(node, visible) {
+    if (!node) return;
+    if (visible) node.removeAttribute("hidden");
+    else node.setAttribute("hidden", "hidden");
+  }
+
+  function paybackPhrase(w) {
+    if (w.status === "no-net-cost") return "nothing left to pay back";
+    if (w.status === "pays-back") return "payback " + years(w.paybackYears);
+    if (w.status === "never") return "never pays back at these inputs";
+    return "no payback within the years modelled";
   }
 
   /* ---- rendering ---- */
@@ -120,6 +140,10 @@
       set(out["payback-sub"], "Enter a monthly bill, or switch to “I know the kW” and enter a system size.");
     }
 
+    if (r.status !== "no-system" && r.subsidySource === "scheme" && !r.centralAssistanceCounted && out["payback-sub"]) {
+      out["payback-sub"].textContent += " Without the central subsidy: you hold no active application.";
+    }
+
     /* year 1 */
     set(out["r-size-label"], r.inputsUsed.sizeMode === "auto" ? "System size (sized for you)" : "System size (you entered)");
     set(out["r-size"], kw(r.systemSizeKw));
@@ -137,9 +161,11 @@
     set(out["r-gross"], money(r.grossCostRs));
     var subsidyLabel = r.subsidySource === "custom"
       ? "Subsidy you entered"
-      : "Scheme assistance (indicative)";
+      : r.centralAssistanceCounted
+        ? "Scheme assistance (indicative)"
+        : "Scheme assistance — not counted: you have no active application";
     if (r.subsidyCappedByCost) subsidyLabel += " — limited to the cost";
-    else if (r.subsidySource === "scheme" && (r.subsidyCapped || r.subsidyUnsubsidisedKw > 0)) {
+    else if (r.subsidySource === "scheme" && r.centralAssistanceCounted && (r.subsidyCapped || r.subsidyUnsubsidisedKw > 0)) {
       subsidyLabel += " — only the first " + kw(r.scheme.capKw) + " qualifies";
     }
     set(out["r-subsidy-label"], subsidyLabel);
@@ -149,6 +175,27 @@
     set(out["r-subsidy"], minus(schemePart));
     set(out["r-topup"], r.subsidySource === "custom" ? "—" : minus(topUpShown));
     set(out["r-net"], money(r.netCostRs));
+
+    /* New-application intake and the with-assistance figure. */
+    var notice = r.subsidySource === "scheme" ? E.intakeNotice(todayIso()) : null;
+    showNode(out["intake-note"], !!notice);
+    if (notice) {
+      set(out["intake-note"], notice.text + " (information as of " + notice.checkedOn + ")" +
+        (mode.app === "yes" ? " Applications that go stale may be archived, so keep yours moving with your vendor." : ""));
+    }
+    var w = r.ifSlotGranted;
+    showNode(out["r-ifslot"], !!w);
+    if (w) {
+      set(out["r-ifslot"], "If you get a slot and the assistance is sanctioned: subsidy " + money(w.subsidyRs) +
+        ", you pay " + money(w.netCostRs) + ", " + paybackPhrase(w) + ".");
+    }
+    var sp = r.subsidySource === "scheme" ? r.specialCategory : null;
+    showNode(out["special-note"], !!sp);
+    if (sp) {
+      set(out["special-note"], "A higher rate is reported for special-category States and UTs (up to " + money(sp.reportedCapRs) +
+        " at 3 kW; " + money(sp.reportedRs) + " for this size), by one trade summary only, not confirmed. These figures use the general rate. " +
+        "Enter the figure shown on pmsuryaghar.gov.in under “Enter my own”.");
+    }
 
     /* cashflow */
     set(out["cf-title"], "Year-by-year cashflow, " + yrLabel(horizon));
@@ -201,6 +248,8 @@
         selfConsumptionPercent: n("selfuse"),
         exportRateRsPerKwh: n("export"),
         subsidyMode: mode.subsidy,
+        activeApplication: mode.app,
+        stateCategory: mode.cat,
         stateTopUpRs: n("topup"),
         customSubsidyRs: n("custom-subsidy"),
         annualDegradationPercent: n("degrade"),
@@ -218,17 +267,14 @@
     }
   }
 
-  function show(node, visible) {
-    if (!node) return;
-    if (visible) node.removeAttribute("hidden");
-    else node.setAttribute("hidden", "hidden");
-  }
+  var show = showNode;
 
   function syncVisibility() {
     show(fields.bill, mode.basis === "bill");
     show(fields.units, mode.basis === "units");
     show(fields.size, mode.sizeMode === "manual");
     show(fields.topup, mode.subsidy === "scheme");
+    show(fields.schemeQ, mode.subsidy === "scheme");
     show(fields.custom, mode.subsidy === "custom");
   }
 
@@ -236,6 +282,8 @@
   var sizeBtns = document.querySelectorAll("[data-sizemode]");
   var subsidyBtns = document.querySelectorAll("[data-subsidy]");
   var yieldBtns = document.querySelectorAll("[data-yield]");
+  var appBtns = document.querySelectorAll("[data-app]");
+  var catBtns = document.querySelectorAll("[data-cat]");
 
   function wireMode(nodes, attr, key) {
     for (var i = 0; i < nodes.length; i++) {
@@ -251,6 +299,8 @@
   wireMode(basisBtns, "data-basis", "basis");
   wireMode(sizeBtns, "data-sizemode", "sizeMode");
   wireMode(subsidyBtns, "data-subsidy", "subsidy");
+  wireMode(appBtns, "data-app", "app");
+  wireMode(catBtns, "data-cat", "cat");
 
   function syncYieldPresets() {
     var current = el["yield"] ? el["yield"].value : "";
@@ -292,6 +342,10 @@
       mode.basis = "bill";
       mode.sizeMode = "auto";
       mode.subsidy = "scheme";
+      mode.app = "no";
+      mode.cat = "general";
+      press(appBtns, "data-app", mode.app);
+      press(catBtns, "data-cat", mode.cat);
       press(basisBtns, "data-basis", mode.basis);
       press(sizeBtns, "data-sizemode", mode.sizeMode);
       press(subsidyBtns, "data-subsidy", mode.subsidy);
